@@ -61,7 +61,7 @@ Where:
 
 Example instance.txt:
     8 2 35 800 1 5 1 2
-    50 50 0 0 0
+    50 50 0 0 0              -----> NODE 0 (DEPOT)
     10 20 4 1 1
     20 30 5 1 1
     60 10 7 1 1
@@ -230,23 +230,23 @@ static int is_customer(int x) { // distinguishes the depot from customers
 
 /* ========================= INPUT ========================= */
 
-static void load_instance(const char *filename) {
+static void load_instance(const char *filename) { //this function translate a plain text file into the structured data the algorithm needs to run
     FILE *fp = fopen(filename, "r");
     if (!fp) {
         fail_and_exit("Cannot open input file.");
     }
 
-    if (fscanf(fp, "%d %d %lf %lf %lf %lf %lf %lf",
+    if (fscanf(fp, "%d %d %lf %lf %lf %lf %lf %lf", 
                &N, &R, &Q, &THETA, &ALPHA, &DRONE_WEIGHT,
-               &TRUCK_SPEED, &DRONE_SPEED) != 8) {
+               &TRUCK_SPEED, &DRONE_SPEED) != 8) {                         // it expects exactly 8 values
         fail_and_exit("Invalid first line. Expected: N R Q THETA ALPHA DRONE_WEIGHT TRUCK_SPEED DRONE_SPEED");
     }
 
-    if (N <= 0 || N >= MAX_NODES) {
+    if (N <= 0 || N >= MAX_NODES) {       // number of nodes should be valid (0 < N < MAX_NODES)
         fail_and_exit("Invalid N.");
     }
 
-    if (R <= 0) {
+    if (R <= 0) {                    
         fail_and_exit("Number of drones R must be positive.");
     }
 
@@ -272,48 +272,48 @@ static Solution create_initial_solution(void) {
     memset(&s, 0, sizeof(Solution));
 
     s.truck.length = 0;
-    s.truck.nodes[s.truck.length++] = 0;
+    s.truck.nodes[s.truck.length++] = 0; // start from depot (Node 0)
 
     for (int i = 1; i <= N; i++) {
-        s.truck.nodes[s.truck.length++] = i;
+        s.truck.nodes[s.truck.length++] = i; // visits every customer in numerical order
     }
 
-    s.truck.nodes[s.truck.length++] = 0;
-    s.trip_count = 0;
+    s.truck.nodes[s.truck.length++] = 0; // return to the depot (Node 0)
+    s.trip_count = 0; // initial solution (NO DRONE IS USED, ONLY-TRUCK ROUTE)
 
     return s;
 }
 
-static Solution copy_solution(const Solution *s) {
-    return *s;
+static Solution copy_solution(const Solution *s) { // allows the algorithm to save the "Current Best" solution while it
+    return *s;                                     //experiments with a "Trial" solution in a different memory space
 }
 
 static int find_truck_position(const Solution *s, int node) {
-    for (int i = 0; i < s->truck.length; i++) {
+    for (int i = 0; i < s->truck.length; i++) { // searches the truck's path for a specific customer ID
         if (s->truck.nodes[i] == node) return i;
-    }
+    } //this is vital when the drone needs to know where on the truck's route it should launch or land
     return -1;
 }
 
 static int is_drone_customer(const Solution *s, int customer) {
-    for (int t = 0; t < s->trip_count; t++) {
-        for (int k = 0; k < s->trips[t].node_count; k++) {
-            if (s->trips[t].nodes[k] == customer) return 1;
+    for (int t = 0; t < s->trip_count; t++) { 
+        for (int k = 0; k < s->trips[t].node_count; k++) {   // for every node in every drone trip 
+            if (s->trips[t].nodes[k] == customer) return 1; //checks if a specific customer is currently assigned to any of the drone trips
         }
     }
     return 0;
 }
 
 static int is_served_exactly_once(const Solution *s, char *reason) {
-    int count[MAX_NODES];
+    int count[MAX_NODES]; //creates a frequency array
     memset(count, 0, sizeof(count));
 
-    for (int i = 0; i < s->truck.length; i++) {
+    for (int i = 0; i < s->truck.length; i++) { //scans the truck route, incrementing the counter for every customer found
         int c = s->truck.nodes[i];
         if (is_customer(c)) count[c]++;
     }
 
-    for (int t = 0; t < s->trip_count; t++) {
+    for (int t = 0; t < s->trip_count; t++) { //scans all drone trips, incrementing the counter for every customer found
         for (int k = 0; k < s->trips[t].node_count; k++) {
             int c = s->trips[t].nodes[k];
             if (!is_customer(c)) {
@@ -324,7 +324,7 @@ static int is_served_exactly_once(const Solution *s, char *reason) {
         }
     }
 
-    for (int c = 1; c <= N; c++) {
+    for (int c = 1; c <= N; c++) {  // check if each customer is served exactly once
         if (count[c] != 1) {
             sprintf(reason, "Customer %d is served %d times.", c, count[c]);
             return 0;
@@ -334,26 +334,26 @@ static int is_served_exactly_once(const Solution *s, char *reason) {
     return 1;
 }
 
-static void add_removed(int customer) {
+static void add_removed(int customer) { // pushes a customer into a list 
     if (!is_customer(customer)) return;
     removed_customers[removed_count++] = customer;
 }
 
-static int pop_removed(void) {
+static int pop_removed(void) { //takes the last one added and hands it back to the algorithm for re-insertion
     if (removed_count <= 0) return -1;
     return removed_customers[--removed_count];
 }
 
-static void reset_removed(void) {
+static void reset_removed(void) { //clears the count so the pool is fresh for the next iteration.
     removed_count = 0;
 }
 
 static void remove_truck_position(Solution *s, int pos) {
-    if (pos <= 0 || pos >= s->truck.length - 1) return;
+    if (pos <= 0 || pos >= s->truck.length - 1) return; // if it is depot or invalid node -> return
     for (int i = pos; i < s->truck.length - 1; i++) {
-        s->truck.nodes[i] = s->truck.nodes[i + 1];
+        s->truck.nodes[i] = s->truck.nodes[i + 1]; // shift all following customers one spot to the left
     }
-    s->truck.length--;
+    s->truck.length--; // decrease the length of the route
 }
 
 static void insert_truck_position(Solution *s, int pos, int customer) {
@@ -361,17 +361,17 @@ static void insert_truck_position(Solution *s, int pos, int customer) {
     if (pos < 1) pos = 1;
     if (pos > s->truck.length - 1) pos = s->truck.length - 1;
 
-    for (int i = s->truck.length; i > pos; i--) {
-        s->truck.nodes[i] = s->truck.nodes[i - 1];
+    for (int i = s->truck.length; i > pos; i--) { 
+        s->truck.nodes[i] = s->truck.nodes[i - 1]; //shift all following customers one spot to the right
     }
-    s->truck.nodes[pos] = customer;
-    s->truck.length++;
+    s->truck.nodes[pos] = customer; // place the new customer in empty slot
+    s->truck.length++; // increase the length
 }
 
-static void remove_drone_trip(Solution *s, int idx) {
+static void remove_drone_trip(Solution *s, int idx) { //similar to the truck removal, but it operates on entire DroneTrip structures
     if (idx < 0 || idx >= s->trip_count) return;
-    for (int i = idx; i < s->trip_count - 1; i++) {
-        s->trips[i] = s->trips[i + 1];
+    for (int i = idx; i < s->trip_count - 1; i++) { //deletes the entire flight (launch point, delivery nodes, and retrieval point)
+        s->trips[i] = s->trips[i + 1]; // and shifts the remaining trips in the array
     }
     s->trip_count--;
 }
@@ -379,27 +379,27 @@ static void remove_drone_trip(Solution *s, int idx) {
 /* ========================= DRONE TRIP FEASIBILITY ========================= */
 
 static double trip_payload(const DroneTrip *trip) {
-    double p = 0.0;
+    double p = 0.0;   //sums up the demand (weight) of every customer package currently assigned to a specific drone trip
     for (int i = 0; i < trip->node_count; i++) {
         p += node_data[trip->nodes[i]].demand;
     }
     return p;
 }
 
-static double trip_flight_time_without_wait(const DroneTrip *trip) {
-    if (trip->node_count <= 0) return INF;
+static double trip_flight_time_without_wait(const DroneTrip *trip) {  //without hover time
+    if (trip->node_count <= 0) return INF;   // invalid
 
-    double t = 0.0;
-    int prev = trip->launch;
+    double t = 0.0;  //total time
+    int prev = trip->launch;    // initial node
 
     for (int i = 0; i < trip->node_count; i++) {
-        int cur = trip->nodes[i];
-        t += drone_time[prev][cur];
-        t += node_data[cur].service_drone;
-        prev = cur;
+        int cur = trip->nodes[i]; // current node
+        t += drone_time[prev][cur]; // time it takes for drone to travel from prev to cur
+        t += node_data[cur].service_drone; // time it takes for drone to deliver to current node
+        prev = cur; // new prev
     }
 
-    t += drone_time[prev][trip->retrieve];
+    t += drone_time[prev][trip->retrieve]; // prev to retrieve node
     return t;
 }
 
@@ -410,9 +410,9 @@ Energy model:
     Hovering energy is added later using ALPHA * DRONE_WEIGHT * hover_time.
 */
 static double trip_energy_without_hover(const DroneTrip *trip) {
-    if (trip->node_count <= 0) return INF;
+    if (trip->node_count <= 0) return INF; //invalid
 
-    double payload = trip_payload(trip);
+    double payload = trip_payload(trip); // initial payload (all nodes)
     double energy = 0.0;
     int prev = trip->launch;
 
@@ -427,8 +427,8 @@ static double trip_energy_without_hover(const DroneTrip *trip) {
         */
         energy += ALPHA * (DRONE_WEIGHT + payload) * node_data[cur].service_drone;
 
-        payload -= node_data[cur].demand;
-        prev = cur;
+        payload -= node_data[cur].demand; //decrease the payload after served to cur
+        prev = cur; // new prev
     }
 
     energy += ALPHA * DRONE_WEIGHT * drone_time[prev][trip->retrieve];
@@ -436,7 +436,7 @@ static double trip_energy_without_hover(const DroneTrip *trip) {
     return energy;
 }
 
-static int basic_drone_trip_feasible(const DroneTrip *trip) {
+static int basic_drone_trip_feasible(const DroneTrip *trip) { // check if drone trip is actually feasible
     if (trip->node_count <= 0) return 0;
     if (trip->node_count > MAX_TRIP_NODES) return 0;
     if (trip->launch == trip->retrieve) return 0;
@@ -470,25 +470,25 @@ the precedence graph formed by truck arcs and drone trip arcs.
 */
 static Evaluation evaluate_solution(Solution *s) {
     Evaluation ev;
-    ev.cost = INF;
+    ev.cost = INF;   //initial cost
     ev.feasible = 0;
     strcpy(ev.reason, "Unknown.");
 
-    if (!is_served_exactly_once(s, ev.reason)) {
+    if (!is_served_exactly_once(s, ev.reason)) {   // if not return INF
         return ev;
     }
 
-    /* Check route starts and ends at depot */
+    // Check route starts and ends at depot 
     if (s->truck.length < 2 || s->truck.nodes[0] != 0 || s->truck.nodes[s->truck.length - 1] != 0) {
         strcpy(ev.reason, "Truck route must start and end at depot 0.");
         return ev;
     }
 
-    /* Check drone trips have truck launch/retrieval nodes and correct order */
+    //Check drone trips have truck launch/retrieval nodes and correct order 
     for (int t = 0; t < s->trip_count; t++) {
         DroneTrip *dt = &s->trips[t];
 
-        if (!basic_drone_trip_feasible(dt)) {
+        if (!basic_drone_trip_feasible(dt)) { // check if specific drone trip is feasible
             sprintf(ev.reason, "Drone trip %d violates basic payload/energy/structure feasibility.", t);
             return ev;
         }
@@ -507,10 +507,10 @@ static Evaluation evaluate_solution(Solution *s) {
         }
     }
 
-    double arr[MAX_NODES];
-    double dep[MAX_NODES];
+    double arr[MAX_NODES];    //arrival
+    double dep[MAX_NODES];    //departure
 
-    for (int i = 0; i < s->truck.length; i++) {
+    for (int i = 0; i < s->truck.length; i++) { //initialization
         arr[i] = 0.0;
         dep[i] = 0.0;
     }
@@ -518,7 +518,7 @@ static Evaluation evaluate_solution(Solution *s) {
     int stable = 0;
 
     for (int pass = 0; pass < s->truck.length + s->trip_count + 10; pass++) {
-        double old_end = dep[s->truck.length - 1];
+        double old_end = dep[s->truck.length - 1]; //saves the final return time to depot
 
         arr[0] = 0.0;
         dep[0] = 0.0;
@@ -527,45 +527,49 @@ static Evaluation evaluate_solution(Solution *s) {
             int prev_node = s->truck.nodes[pos - 1];
             int cur_node = s->truck.nodes[pos];
 
-            arr[pos] = dep[pos - 1] + truck_time[prev_node][cur_node];
+            arr[pos] = dep[pos - 1] + truck_time[prev_node][cur_node]; // calculates the truck's arrival time
 
             double service = 0.0;
-            if (is_customer(cur_node) && !is_drone_customer(s, cur_node)) {
+            if (is_customer(cur_node) && !is_drone_customer(s, cur_node)) { // calculate the service time if served by truck
                 service = node_data[cur_node].service_truck;
             }
 
-            dep[pos] = arr[pos] + service;
+            dep[pos] = arr[pos] + service; // calculate the departure time
         }
 
-        /* Drone retrieval constraints can delay truck departure at retrieval nodes */
+        //Drone retrieval constraints can delay truck departure at retrieval nodes 
         for (int t = 0; t < s->trip_count; t++) {
             DroneTrip *dt = &s->trips[t];
 
             int lp = find_truck_position(s, dt->launch);
             int rp = find_truck_position(s, dt->retrieve);
 
-            double launch_time = dep[lp];
-            double flight = trip_flight_time_without_wait(dt);
+            double launch_time = dep[lp];    // launch time of the drone equals departure time of truck
+            double flight = trip_flight_time_without_wait(dt); 
             double drone_arrival = launch_time + flight;
 
-            if (dep[rp] < drone_arrival) {
-                double delay = drone_arrival - dep[rp];
+            if (dep[rp] < drone_arrival) {  // if departure time of the truck in retrieval node less than drone arrival time
+                double delay = drone_arrival - dep[rp]; // calculates the delay
                 for (int k = rp; k < s->truck.length; k++) {
-                    dep[k] += delay;
+                    dep[k] += delay; // add delay to departures after retrieval node including
                     if (k + 1 < s->truck.length) {
-                        arr[k + 1] += delay;
+                        arr[k + 1] += delay; 
                     }
                 }
             }
         }
+        /*
+        Check if there is a difference between prev final return time and
+        new final return time. If not stable = 1 and break the loop.
+        */
 
-        if (fabs(dep[s->truck.length - 1] - old_end) < 1e-7) {
+        if (fabs(dep[s->truck.length - 1] - old_end) < 1e-7) { 
             stable = 1;
             break;
         }
     }
 
-    if (!stable) {
+    if (!stable) { //if not stable
         strcpy(ev.reason, "Timing propagation did not stabilize.");
         return ev;
     }
@@ -587,12 +591,12 @@ static Evaluation evaluate_solution(Solution *s) {
         dt->retrieve_time = dep[rp];
 
         dt->hover_time = 0.0;
-        if (dt->drone_arrival_retrieve < dt->truck_arrival_retrieve) {
-            dt->hover_time = dt->truck_arrival_retrieve - dt->drone_arrival_retrieve;
+        if (dt->drone_arrival_retrieve < dt->truck_arrival_retrieve) { //if drone arrives before truck
+            dt->hover_time = dt->truck_arrival_retrieve - dt->drone_arrival_retrieve; //calculates hover time
         }
 
         dt->energy_total = trip_energy_without_hover(dt)
-                         + ALPHA * DRONE_WEIGHT * dt->hover_time;
+                         + ALPHA * DRONE_WEIGHT * dt->hover_time; //new energy consumption with hover time
 
         if (dt->energy_total > THETA + EPS) {
             sprintf(ev.reason, "Drone trip %d violates energy after hovering.", t);
@@ -622,7 +626,7 @@ static Evaluation evaluate_solution(Solution *s) {
         }
     }
 
-    ev.cost = dep[s->truck.length - 1];
+    ev.cost = dep[s->truck.length - 1]; //return time to the depot
     ev.feasible = 1;
     strcpy(ev.reason, "Feasible.");
     return ev;
@@ -633,28 +637,28 @@ static Evaluation evaluate_solution(Solution *s) {
 static double truck_insertion_delta(const Solution *s, int customer, int pos) {
     int a = s->truck.nodes[pos - 1];
     int b = s->truck.nodes[pos];
-    return truck_time[a][customer] + truck_time[customer][b] - truck_time[a][b]
+    return truck_time[a][customer] + truck_time[customer][b] - truck_time[a][b] // cost of inserting customer between a and b
            + node_data[customer].service_truck;
 }
 
 static void insert_truck_best(Solution *s, int customer) {
     double best = INF;
-    int best_pos = 1;
+    int best_pos = 1;  
 
     for (int pos = 1; pos < s->truck.length; pos++) {
         double d = truck_insertion_delta(s, customer, pos);
-        if (d < best) {
-            best = d;
+        if (d < best) { // if new cost is less than best
+            best = d; // new best
             best_pos = pos;
         }
     }
 
-    insert_truck_position(s, best_pos, customer);
+    insert_truck_position(s, best_pos, customer); // insert the customer to the best_pos
 }
 
-/*
-Try to add customer as a new drone trip between truck positions lp and rp.
-*/
+
+//Try to add customer as a new drone trip between truck positions lp and rp.
+
 static int build_single_customer_drone_trip(const Solution *s, int customer, int lp, int rp, DroneTrip *out) {
     if (lp < 0 || rp <= lp || rp >= s->truck.length) return 0;
     if (s->trip_count >= MAX_TRIPS) return 0;
@@ -662,10 +666,10 @@ static int build_single_customer_drone_trip(const Solution *s, int customer, int
     memset(out, 0, sizeof(DroneTrip));
     out->launch = s->truck.nodes[lp];
     out->retrieve = s->truck.nodes[rp];
-    out->nodes[0] = customer;
+    out->nodes[0] = customer; // single customer trip
     out->node_count = 1;
 
-    return basic_drone_trip_feasible(out);
+    return basic_drone_trip_feasible(out); // check if trip is feasible
 }
 
 /*
@@ -679,13 +683,13 @@ static int insert_drone_best_new_trip(Solution *s, int customer) {
 
     int tries = 0;
 
-    for (int lp = 0; lp < s->truck.length - 1; lp++) {
+    for (int lp = 0; lp < s->truck.length - 1; lp++) { // tries every lp rp combination
         for (int rp = lp + 1; rp < s->truck.length; rp++) {
             if (++tries > MAX_CANDIDATE_TRIES) break;
 
             DroneTrip candidate_trip;
             if (!build_single_customer_drone_trip(s, customer, lp, rp, &candidate_trip)) {
-                continue;
+                continue; // continue if not feasible
             }
 
             Solution temp = *s;
@@ -702,48 +706,47 @@ static int insert_drone_best_new_trip(Solution *s, int customer) {
     }
 
     if (best_lp >= 0 && best_rp >= 0) {
-        s->trips[s->trip_count++] = best_trip;
+        s->trips[s->trip_count++] = best_trip;  // finally add best trip to trips
         return 1;
     }
 
     return 0;
 }
 
-/*
-Try to insert customer into existing drone trips at every position.
-*/
+
+//Try to insert customer into existing drone trips at every position.
 static int insert_into_existing_drone_trip_best(Solution *s, int customer) {
     double best_cost = INF;
-    int best_trip_idx = -1;
-    int best_pos = -1;
+    int best_trip_idx = -1; // find the best existing trip
+    int best_pos = -1; // find the best position in that trip
 
-    for (int t = 0; t < s->trip_count; t++) {
+    for (int t = 0; t < s->trip_count; t++) { 
         DroneTrip *dt = &s->trips[t];
 
         if (dt->node_count >= MAX_TRIP_NODES) continue;
 
         for (int pos = 0; pos <= dt->node_count; pos++) {
             Solution temp = *s;
-            DroneTrip *tmp = &temp.trips[t];
+            DroneTrip *tmp = &temp.trips[t]; //copy of trip t
 
             for (int k = tmp->node_count; k > pos; k--) {
-                tmp->nodes[k] = tmp->nodes[k - 1];
+                tmp->nodes[k] = tmp->nodes[k - 1]; // shift all nodes after pos to the right
             }
-            tmp->nodes[pos] = customer;
+            tmp->nodes[pos] = customer; //insert customer to the empty slot (pos)
             tmp->node_count++;
 
-            if (!basic_drone_trip_feasible(tmp)) continue;
+            if (!basic_drone_trip_feasible(tmp)) continue; // if not feasible continue
 
-            Evaluation ev = evaluate_solution(&temp);
+            Evaluation ev = evaluate_solution(&temp); 
             if (ev.feasible && ev.cost < best_cost) {
                 best_cost = ev.cost;
-                best_trip_idx = t;
-                best_pos = pos;
+                best_trip_idx = t; // new best trip
+                best_pos = pos; // new best position of new best trip
             }
         }
     }
 
-    if (best_trip_idx >= 0) {
+    if (best_trip_idx >= 0) { // finally modify the trip according to best cost
         DroneTrip *dt = &s->trips[best_trip_idx];
         for (int k = dt->node_count; k > best_pos; k--) {
             dt->nodes[k] = dt->nodes[k - 1];
@@ -832,10 +835,10 @@ static void insert_best_overall(Solution *s, int customer) {
 
 /* ========================= DESTROY OPERATORS ========================= */
 
-static int target_remove_count(void) {
+static int target_remove_count(void) { //This helper decides how many customers to pluck out
     int c = (int)(REMOVE_FRAC * N);
     if (c < REMOVE_MIN) c = REMOVE_MIN;
-    if (c > N / 2) c = N / 2;
+    if (c > N / 2) c = N / 2; // don't remove more than fifty percent of the nodes
     if (c < 1) c = 1;
     return c;
 }
@@ -846,15 +849,15 @@ static void destroy_random_truck_removal(Solution *s) {
     for (int k = 0; k < count; k++) {
         if (s->truck.length <= 3) break;
 
-        int pos = rand_int(1, s->truck.length - 2);
+        int pos = rand_int(1, s->truck.length - 2); //select a random position
         int c = s->truck.nodes[pos];
 
-        add_removed(c);
+        add_removed(c); 
         remove_truck_position(s, pos);
     }
 }
 
-static void destroy_worst_truck_removal(Solution *s) {
+static void destroy_worst_truck_removal(Solution *s) { //identifies the "most expensive" stops
     int count = target_remove_count();
 
     for (int k = 0; k < count; k++) {
@@ -867,7 +870,7 @@ static void destroy_worst_truck_removal(Solution *s) {
             int a = s->truck.nodes[pos - 1];
             int c = s->truck.nodes[pos];
             int b = s->truck.nodes[pos + 1];
-
+            // how much time the truck would gain if it skipped that customer
             double saving = truck_time[a][c] + truck_time[c][b] - truck_time[a][b]
                             + node_data[c].service_truck;
 
@@ -889,7 +892,7 @@ static void destroy_segment_removal(Solution *s) {
     if (s->truck.length <= 4) return;
 
     int count = target_remove_count();
-    int start = rand_int(1, s->truck.length - 2);
+    int start = rand_int(1, s->truck.length - 2); // random start point for the segment removal
 
     for (int k = 0; k < count; k++) {
         if (start >= s->truck.length - 1) break;
@@ -902,20 +905,20 @@ static void destroy_segment_removal(Solution *s) {
 
 static void destroy_drone_trip_removal(Solution *s) {
     if (s->trip_count <= 0) {
-        destroy_random_truck_removal(s);
+        destroy_random_truck_removal(s);  // if there is no drone trip select default destroy operator
         return;
     }
 
-    int remove_trips = rand_int(1, 1 + s->trip_count / 4);
-    if (remove_trips > s->trip_count) remove_trips = s->trip_count;
+    int remove_trips = rand_int(1, 1 + s->trip_count / 4); // random number to decide how many trips will be removed
+    if (remove_trips > s->trip_count) remove_trips = s->trip_count; // can't be more than trip count
 
     for (int x = 0; x < remove_trips; x++) {
         if (s->trip_count <= 0) break;
 
-        int idx = rand_int(0, s->trip_count - 1);
+        int idx = rand_int(0, s->trip_count - 1); // random trip index
         DroneTrip *dt = &s->trips[idx];
 
-        for (int k = 0; k < dt->node_count; k++) {
+        for (int k = 0; k < dt->node_count; k++) { // remove every node in this trip
             add_removed(dt->nodes[k]);
         }
 
@@ -931,8 +934,8 @@ static void destroy_related_removal(Solution *s) {
     if (s->truck.length <= 3) return;
 
     int count = target_remove_count();
-    int seed_pos = rand_int(1, s->truck.length - 2);
-    int seed = s->truck.nodes[seed_pos];
+    int seed_pos = rand_int(1, s->truck.length - 2); // random seed customer
+    int seed = s->truck.nodes[seed_pos]; 
 
     for (int k = 0; k < count; k++) {
         if (s->truck.length <= 3) break;
@@ -942,9 +945,9 @@ static void destroy_related_removal(Solution *s) {
 
         for (int pos = 1; pos < s->truck.length - 1; pos++) {
             int c = s->truck.nodes[pos];
-            double d = euclidean(seed, c);
+            double d = euclidean(seed, c); // calculate the euclidean distance between seed and customer
 
-            if (d < best_dist) {
+            if (d < best_dist) { // select closest customer to the seed
                 best_dist = d;
                 best_pos = pos;
             }
@@ -958,9 +961,9 @@ static void destroy_related_removal(Solution *s) {
     }
 }
 
-static void destroy_apply(Solution *s, int op) {
+static void destroy_apply(Solution *s, int op) { //This is a simple switch statement that acts as the interface
     switch (op) {
-        case 0: destroy_random_truck_removal(s); break;
+        case 0: destroy_random_truck_removal(s); break; //default
         case 1: destroy_worst_truck_removal(s); break;
         case 2: destroy_segment_removal(s); break;
         case 3: destroy_drone_trip_removal(s); break;
@@ -971,25 +974,25 @@ static void destroy_apply(Solution *s, int op) {
 
 /* ========================= REPAIR OPERATORS ========================= */
 
-static void repair_truck_only(Solution *s) {
+static void repair_truck_only(Solution *s) { // a basic solution only uses truck route
     while (removed_count > 0) {
         int c = pop_removed();
         insert_truck_best(s, c);
     }
 }
 
-static void repair_drone_first(Solution *s) {
+static void repair_drone_first(Solution *s) { //This maximizes drone utilization
     while (removed_count > 0) {
         int c = pop_removed();
 
         if (insert_into_existing_drone_trip_best(s, c)) continue;
         if (insert_drone_best_new_trip(s, c)) continue;
 
-        insert_truck_best(s, c);
+        insert_truck_best(s, c); // if drone is not feasible insert truck best
     }
 }
 
-static void repair_greedy_best(Solution *s) {
+static void repair_greedy_best(Solution *s) { //it just picks whichever specific placement adds the least amount of time
     while (removed_count > 0) {
         int c = pop_removed();
         insert_best_overall(s, c);
@@ -1014,9 +1017,9 @@ static void repair_regret2(Solution *s) {
             double best2 = INF;
 
             for (int pos = 1; pos < s->truck.length; pos++) {
-                double d = truck_insertion_delta(s, c, pos);
+                double d = truck_insertion_delta(s, c, pos); // calculate the cost
 
-                if (d < best1) {
+                if (d < best1) { //For each customer, it finds the two cheapest spots on the truck route
                     best2 = best1;
                     best1 = d;
                 } else if (d < best2) {
@@ -1024,8 +1027,8 @@ static void repair_regret2(Solution *s) {
                 }
             }
 
-            double regret = best2 - best1;
-            if (regret > best_regret) {
+            double regret = best2 - best1; 
+            if (regret > best_regret) { //It picks the customer with the largest gap
                 best_regret = regret;
                 best_index = idx;
             }
@@ -1043,7 +1046,7 @@ static void repair_apply(Solution *s, int op) {
     switch (op) {
         case 0: repair_truck_only(s); break;
         case 1: repair_drone_first(s); break;
-        case 2: repair_greedy_best(s); break;
+        case 2: repair_greedy_best(s); break; // default
         case 3: repair_regret2(s); break;
         default: repair_greedy_best(s); break;
     }
@@ -1051,7 +1054,7 @@ static void repair_apply(Solution *s, int op) {
 
 /* ========================= ALNS OPERATOR SELECTION ========================= */
 
-static void init_operator_weights(void) {
+static void init_operator_weights(void) { //resets the memory of the algorithm
     for (int i = 0; i < NUM_DESTROY; i++) {
         destroy_weight[i] = 1.0;
         destroy_score[i] = 0.0;
@@ -1065,16 +1068,16 @@ static void init_operator_weights(void) {
     }
 }
 
-static int roulette_select(const double *w, int n) {
+static int roulette_select(const double *w, int n) {//standard Roulette Wheel Selection algorithm
     double total = 0.0;
 
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n; i++) { //calculates the total weight of all operators
         total += w[i];
     }
 
     if (total <= 0.0) return rand_int(0, n - 1);
 
-    double r = rand01() * total;
+    double r = rand01() * total; //calculates a random floating-point value (0 <= r < total)
     double acc = 0.0;
 
     for (int i = 0; i < n; i++) {
@@ -1088,10 +1091,10 @@ static int roulette_select(const double *w, int n) {
 static void update_operator_weights(void) {
     for (int i = 0; i < NUM_DESTROY; i++) {
         if (destroy_use[i] > 0) {
-            double avg = destroy_score[i] / destroy_use[i];
-            destroy_weight[i] = (1.0 - WEIGHT_REACT) * destroy_weight[i] + WEIGHT_REACT * avg;
+            double avg = destroy_score[i] / destroy_use[i]; // average of destroy operator
+            destroy_weight[i] = (1.0 - WEIGHT_REACT) * destroy_weight[i] + WEIGHT_REACT * avg; //Exponential Moving Average
         }
-        destroy_score[i] = 0.0;
+        destroy_score[i] = 0.0; 
         destroy_use[i] = 0;
 
         if (destroy_weight[i] < 0.1) destroy_weight[i] = 0.1;
@@ -1099,8 +1102,8 @@ static void update_operator_weights(void) {
 
     for (int i = 0; i < NUM_REPAIR; i++) {
         if (repair_use[i] > 0) {
-            double avg = repair_score[i] / repair_use[i];
-            repair_weight[i] = (1.0 - WEIGHT_REACT) * repair_weight[i] + WEIGHT_REACT * avg;
+            double avg = repair_score[i] / repair_use[i];// average of repair operator
+            repair_weight[i] = (1.0 - WEIGHT_REACT) * repair_weight[i] + WEIGHT_REACT * avg;//Exponential Moving Average
         }
         repair_score[i] = 0.0;
         repair_use[i] = 0;
@@ -1110,11 +1113,11 @@ static void update_operator_weights(void) {
 }
 
 static int accept_solution(double new_cost, double old_cost, double temp) {
-    if (new_cost < old_cost) return 1;
+    if (new_cost < old_cost) return 1; //accept if better 
     if (temp <= EPS) return 0;
 
-    double p = exp((old_cost - new_cost) / temp);
-    return rand01() < p;
+    double p = exp((old_cost - new_cost) / temp); //accept based on probability
+    return rand01() < p; // to avoid stuck in local optima
 }
 
 /* ========================= ALNS MAIN ========================= */
@@ -1125,7 +1128,7 @@ static Solution alns_optimize(void) {
     Solution current = create_initial_solution();
     Evaluation cur_eval = evaluate_solution(&current);
 
-    if (!cur_eval.feasible) {
+    if (!cur_eval.feasible) {   //If the truck-only route is somehow impossible, the program quits immediately
         fprintf(stderr, "Initial solution infeasible: %s\n", cur_eval.reason);
         exit(EXIT_FAILURE);
     }
@@ -1133,57 +1136,57 @@ static Solution alns_optimize(void) {
     Solution best = current;
     Evaluation best_eval = cur_eval;
 
-    double temp = INIT_TEMP;
+    double temp = INIT_TEMP;  //initial temperature = 1000.0
 
-    for (int iter = 1; iter <= MAX_ITER; iter++) {
+    for (int iter = 1; iter <= MAX_ITER; iter++) { //runs 30,000 times
         reset_removed();
 
-        int d_op = roulette_select(destroy_weight, NUM_DESTROY);
-        int r_op = roulette_select(repair_weight, NUM_REPAIR);
+        int d_op = roulette_select(destroy_weight, NUM_DESTROY); // selects a destroy operator
+        int r_op = roulette_select(repair_weight, NUM_REPAIR); // selects a repair operator
 
-        destroy_use[d_op]++;
+        destroy_use[d_op]++; // increase the counters
         repair_use[r_op]++;
 
-        Solution candidate = copy_solution(&current);
+        Solution candidate = copy_solution(&current); // copy current solution to modify it
 
-        destroy_apply(&candidate, d_op);
+        destroy_apply(&candidate, d_op); // apply selected destroy and repair operators in order
         repair_apply(&candidate, r_op);
 
         Evaluation cand_eval = evaluate_solution(&candidate);
 
-        double reward = REWARD_REJECT;
+        double reward = REWARD_REJECT; // 0.5
 
         if (cand_eval.feasible && accept_solution(cand_eval.cost, cur_eval.cost, temp)) {
-            if (cand_eval.cost < best_eval.cost - EPS) {
-                reward = REWARD_BEST;
+            if (cand_eval.cost < best_eval.cost - EPS) { // if better then the best
+                reward = REWARD_BEST; // 30.0
                 best = candidate;
                 best_eval = cand_eval;
-            } else if (cand_eval.cost < cur_eval.cost - EPS) {
-                reward = REWARD_IMPROVE;
+            } else if (cand_eval.cost < cur_eval.cost - EPS) { // not better than the best but better than current
+                reward = REWARD_IMPROVE; // 15.0
             } else {
-                reward = REWARD_ACCEPT;
+                reward = REWARD_ACCEPT; // 5.0
             }
 
-            current = candidate;
+            current = candidate; // new current
             cur_eval = cand_eval;
         }
 
-        destroy_score[d_op] += reward;
+        destroy_score[d_op] += reward; // update the scores of used operators
         repair_score[r_op] += reward;
 
-        temp *= COOLING_RATE;
+        temp *= COOLING_RATE; // decrease the temperature by 0.05% every step
 
-        if (iter % 100 == 0) {
+        if (iter % 100 == 0) { // for every 100 iterations adjusts the roulette wheel slices for the next round
             update_operator_weights();
         }
 
-        if (iter % 1000 == 0) {
+        if (iter % 1000 == 0) { //prints a status report for every 1000 iterations
             printf("Iter %6d | Best %.4f | Current %.4f | Temp %.4f\n",
                    iter, best_eval.cost, cur_eval.cost, temp);
         }
     }
 
-    return best;
+    return best; //finally function returns the best solution it ever encountered during the entire process
 }
 
 /* ========================= PRINTING ========================= */
