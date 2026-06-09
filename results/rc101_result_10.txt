@@ -1,0 +1,65 @@
+﻿MAX_ITER 45000
+INIT_TEMP 2000
+MAX_CANDIDATE_TRIES 50000
+
+
+1-L-RC101
+best:163.17	paper:149.82	+8.9%
+avg:163.83	paper:149.82	+9.4%
+
+
+1-M-RC101
+best:149.56	paper:132.38	+13.0%
+avg:149.68	paper:132.38	+13.1%
+
+
+1-H-RC101
+best:131.77	paper:116.33	+13.3%
+avg:132.39	paper:116.33	+13.8%
+
+
+2-L-RC101
+best:139.04	paper:138.97	+0.1%
+avg:140.26	paper:138.97	+0.9%
+
+
+2-M-RC101
+best:114.76	paper:95.16	+20.6%
+avg:116.03	paper:95.38	+21.7%
+
+
+2-H-RC101
+best:103.72	paper:88.11	+17.7%
+avg:105.76	paper:88.11	+20.0%
+
+
+3-L-RC101
+best:132.67	paper:128.91	+2.9%
+avg:138.39	paper:128.91	+7.4%
+
+
+3-M-RC101
+best:100.59	paper:79.84	+26.0%
+avg:100.61	paper:82.78	+21.5%
+
+
+3-H-RC101
+best:88.11	paper:74.92	+17.6%
+avg:88.94	paper:74.92	+18.7%
+
+
+4-L-RC101
+best:138.97	paper:128.91	+7.8%
+avg:139.01	paper:128.91	+7.8%
+
+
+4-M-RC101
+best:88.42	paper:71.61	+23.5%
+avg:88.42	paper:74.68	+18.4%
+
+
+4-H-RC101
+best:83.76	paper:71.61	+17.0%
+avg:87.29	paper:71.82	+21.5%
+
+

@@ -37,7 +37,7 @@ Important modeling assumptions:
     9. This is a heuristic solver, not an exact MILP solver.
 
 Compile:
-    gcc mtsp_md_final.c -O2 -Wall -Wextra -lm -o mtsp_md_final
+    gcc mtsp_md_final_edited.c -O2 -Wall -Wextra -lm -o mtsp_md_final
 
 Run:
     ./mtsp_md_final instance.txt
@@ -92,16 +92,19 @@ Output:
 #define MAX_NODES       205
 #define MAX_TRIPS       500
 #define MAX_TRIP_NODES  30
-#define MAX_ITER        30000
+#define MAX_ITER        250000 //250 000 fro 25 customers, 100 000 for 50 customers, 45 000 for 100 customers
 
 #define NUM_DESTROY     5 // number of destroy operations except default destroy operator
-#define NUM_REPAIR      4 // number of repair operations except default repair operator
+#define NUM_REPAIR      5 // number of repair operations except default repair operator changed from 4
 
 #define INF             1e100
 #define EPS             1e-9
 
-#define INIT_TEMP       1000.0   // it starts with a high temperature to avoid local traps
-#define COOLING_RATE    0.9995   // and cools down to focus on the best solution.
+#define INIT_TEMP_LOW_R 1000.0
+#define COOLING_RATE_LOW_R 0.9995
+
+#define INIT_TEMP_HIGH_R 2000.0
+#define COOLING_RATE_HIGH_R 0.99995
 #define WEIGHT_REACT    0.20
 
 #define REWARD_BEST     30.0   // These rewards helps the algorithm to understand which operations
@@ -110,9 +113,9 @@ Output:
 #define REWARD_REJECT   0.5
 
 #define REMOVE_MIN      1
-#define REMOVE_FRAC     0.18
+#define REMOVE_FRAC     0.30 //changed from 0.18
 
-#define MAX_CANDIDATE_TRIES  100000
+#define MAX_CANDIDATE_TRIES  50000 //changed from 100000
 
 /* ========================= DATA STRUCTURES ========================= */
 
@@ -166,6 +169,7 @@ typedef struct {
 
 int N = 0; //number of customers
 int R = 0; //number of drones on truck
+int CUSTOMER_LIMIT = 100; // how many Solomon customers to load
 
 double Q = 0.0; //drone payload capacity
 double THETA = 0.0; //drone battery capacity
@@ -230,38 +234,74 @@ static int is_customer(int x) { // distinguishes the depot from customers
 
 /* ========================= INPUT ========================= */
 
-static void load_instance(const char *filename) { //this function translate a plain text file into the structured data the algorithm needs to run
+static void load_instance(const char *filename) {
     FILE *fp = fopen(filename, "r");
     if (!fp) {
         fail_and_exit("Cannot open input file.");
     }
 
-    if (fscanf(fp, "%d %d %lf %lf %lf %lf %lf %lf", 
-               &N, &R, &Q, &THETA, &ALPHA, &DRONE_WEIGHT,
-               &TRUCK_SPEED, &DRONE_SPEED) != 8) {                         // it expects exactly 8 values
-        fail_and_exit("Invalid first line. Expected: N R Q THETA ALPHA DRONE_WEIGHT TRUCK_SPEED DRONE_SPEED");
+    char line[256];
+
+    /*
+        Solomon format:
+        VEHICLE
+        NUMBER CAPACITY
+        25 200
+
+        CUSTOMER
+        CUST NO. XCOORD. YCOORD. DEMAND READY TIME DUE DATE SERVICE TIME
+        ...
+    */
+
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, "CUSTOMER") != NULL) {
+            break;
+        }
     }
 
-    if (N <= 0 || N >= MAX_NODES) {       // number of nodes should be valid (0 < N < MAX_NODES)
-        fail_and_exit("Invalid N.");
-    }
+    /* Skip column header lines */
+    fgets(line, sizeof(line), fp);
+    fgets(line, sizeof(line), fp);
 
-    if (R <= 0) {                    
-        fail_and_exit("Number of drones R must be positive.");
-    }
+    N = 0;
 
-    for (int i = 0; i <= N; i++) {
-        if (fscanf(fp, "%lf %lf %lf %lf %lf",
-                   &node_data[i].x,
-                   &node_data[i].y,
-                   &node_data[i].demand,
-                   &node_data[i].service_truck,
-                   &node_data[i].service_drone) != 5) {
-            fail_and_exit("Invalid node line.");
+    int id;
+    double x, y, demand, ready, due, service;
+
+    while (fscanf(fp, "%d %lf %lf %lf %lf %lf %lf",
+                  &id, &x, &y, &demand, &ready, &due, &service) == 7) {
+
+        /*
+            For fair comparison with paper rows like 8-2-M-R101,
+            load only first CUSTOMER_LIMIT customers from the Solomon file.
+            Depot id 0 is always loaded.
+        */
+        if (id > CUSTOMER_LIMIT) {
+            continue;
+        }
+
+        node_data[id].x = x;
+        node_data[id].y = y;
+        node_data[id].demand = demand;
+
+        /*
+            Paper adjustment:
+            For Solomon C-type files, service time 90 is changed to 10.
+        */
+        if (service == 90) {
+            service = 10;
+        }
+
+        node_data[id].service_truck = service;
+        node_data[id].service_drone = service;
+
+        if (id > N) {
+            N = id;
         }
     }
 
     fclose(fp);
+
     compute_time_matrices();
 }
 
@@ -588,7 +628,7 @@ static Evaluation evaluate_solution(Solution *s) {
         dt->flight_time = trip_flight_time_without_wait(dt);
         dt->drone_arrival_retrieve = dt->launch_time + dt->flight_time;
         dt->truck_arrival_retrieve = arr[rp];
-        dt->retrieve_time = dep[rp];
+        dt->retrieve_time = fmax(dt->drone_arrival_retrieve, dt->truck_arrival_retrieve);
 
         dt->hover_time = 0.0;
         if (dt->drone_arrival_retrieve < dt->truck_arrival_retrieve) { //if drone arrives before truck
@@ -835,10 +875,24 @@ static void insert_best_overall(Solution *s, int customer) {
 
 /* ========================= DESTROY OPERATORS ========================= */
 
+static void destroy_all_drone_trips(Solution *s) {
+    for (int t = 0; t < s->trip_count; t++) {
+        for (int k = 0; k < s->trips[t].node_count; k++) {
+            add_removed(s->trips[t].nodes[k]);
+        }
+    }
+    s->trip_count = 0;
+}
+
 static int target_remove_count(void) { //This helper decides how many customers to pluck out
-    int c = (int)(REMOVE_FRAC * N);
+    double frac = REMOVE_FRAC;
+    if (R <= 2) frac = 0.15;
+    if (R >= 3) frac = 0.35;
+    if (R >= 4) frac = 0.40;
+
+    int c = (int)(frac * N);
     if (c < REMOVE_MIN) c = REMOVE_MIN;
-    if (c > N / 2) c = N / 2; // don't remove more than fifty percent of the nodes
+    if (c > N / 2) c = N / 2;
     if (c < 1) c = 1;
     return c;
 }
@@ -1042,15 +1096,428 @@ static void repair_regret2(Solution *s) {
     }
 }
 
-static void repair_apply(Solution *s, int op) {
+
+/*
+Multi-customer drone greedy repair.
+This operator is added because the paper's MTSP-MD advantage comes from drones
+serving multiple customers in a single trip. The older repair operators often
+created only single-customer drone trips, especially on scattered R-type maps.
+
+Logic:
+    1. Pop one removed customer as the first drone customer.
+    2. Try many launch/retrieve pairs on the current truck route.
+    3. For each pair, greedily add more removed customers into that same drone trip
+       while payload and no-hover energy are feasible.
+    4. Accept the first full-solution-feasible multi-customer trip.
+    5. If no drone trip works, insert the first customer with the normal best insertion.
+*/
+static void repair_multi_drone_greedy(Solution *s) {
+    /*
+        Stronger version:
+        For each first removed customer, we test ALL launch/retrieval pairs and keep
+        the multi-customer drone trip that gives the best full synchronized makespan.
+        The previous version accepted the first feasible trip, which was too weak.
+    */
+    while (removed_count > 0) {
+        int first = pop_removed();
+
+        Solution best_sol;
+        Evaluation best_ev;
+        best_ev.cost = INF;
+        best_ev.feasible = 0;
+
+        int found = 0;
+
+        for (int lp = 0; lp < s->truck.length - 1; lp++) {
+            for (int rp = lp + 1; rp < s->truck.length; rp++) {
+                DroneTrip trip;
+                memset(&trip, 0, sizeof(DroneTrip));
+
+                trip.launch = s->truck.nodes[lp];
+                trip.retrieve = s->truck.nodes[rp];
+                trip.nodes[trip.node_count++] = first;
+
+                if (!basic_drone_trip_feasible(&trip)) {
+                    continue;
+                }
+
+                /*
+                    Build a multi-customer trip greedily using remaining removed customers.
+                    We use a temporary selected array so we do not permanently remove
+                    candidates unless this whole trip is selected.
+                */
+                int selected_indices[MAX_NODES];
+                int selected_count = 0;
+
+                int improved = 1;
+                while (improved && trip.node_count < MAX_TRIP_NODES) {
+                    improved = 0;
+
+                    int best_idx = -1;
+                    int best_pos = -1;
+                    double best_extra_time = INF;
+
+                    for (int i = 0; i < removed_count; i++) {
+                        int already_selected = 0;
+                        for (int z = 0; z < selected_count; z++) {
+                            if (selected_indices[z] == i) {
+                                already_selected = 1;
+                                break;
+                            }
+                        }
+                        if (already_selected) continue;
+
+                        int c = removed_customers[i];
+
+                        for (int pos = 0; pos <= trip.node_count; pos++) {
+                            DroneTrip temp_trip = trip;
+
+                            for (int k = temp_trip.node_count; k > pos; k--) {
+                                temp_trip.nodes[k] = temp_trip.nodes[k - 1];
+                            }
+                            temp_trip.nodes[pos] = c;
+                            temp_trip.node_count++;
+
+                            if (!basic_drone_trip_feasible(&temp_trip)) {
+                                continue;
+                            }
+
+                            double candidate_time = trip_flight_time_without_wait(&temp_trip);
+                            if (candidate_time < best_extra_time) {
+                                best_extra_time = candidate_time;
+                                best_idx = i;
+                                best_pos = pos;
+                            }
+                        }
+                    }
+
+                    if (best_idx >= 0) {
+                        int c = removed_customers[best_idx];
+
+                        for (int k = trip.node_count; k > best_pos; k--) {
+                            trip.nodes[k] = trip.nodes[k - 1];
+                        }
+                        trip.nodes[best_pos] = c;
+                        trip.node_count++;
+
+                        selected_indices[selected_count++] = best_idx;
+                        improved = 1;
+                    }
+                }
+
+                Solution temp = *s;
+                if (temp.trip_count >= MAX_TRIPS) {
+                    continue;
+                }
+
+                temp.trips[temp.trip_count++] = trip;
+
+                Evaluation ev = evaluate_solution(&temp);
+                if (ev.feasible && ev.cost < best_ev.cost) {
+                    best_ev = ev;
+                    best_sol = temp;
+                    found = 1;
+
+                    /*
+                        Store selected indices for later deletion by encoding them
+                        into a local static buffer copied after loops.
+                        Simpler approach: delete by customer value after choosing.
+                    */
+                }
+            }
+        }
+
+        if (found) {
+            /*
+                Apply chosen solution. Then remove from removed list any customers
+                that are now served by a drone in the chosen solution.
+            */
+            *s = best_sol;
+
+            int write = 0;
+            for (int i = 0; i < removed_count; i++) {
+                int c = removed_customers[i];
+                if (!is_drone_customer(s, c)) {
+                    removed_customers[write++] = c;
+                }
+            }
+            removed_count = write;
+        } else {
+            insert_best_overall(s, first);
+        }
+    }
+}
+
+
+
+static void repair_apply(Solution *s, int op) { // for 1 and 2 drone problems repair_multi_drone_greedy operator is not needed
+    if (R <= 2 && op == 4) {
+        op = 2;   // avoid only the new expensive multi_drone_greedy
+    }
+
+
+
     switch (op) {
         case 0: repair_truck_only(s); break;
         case 1: repair_drone_first(s); break;
         case 2: repair_greedy_best(s); break; // default
         case 3: repair_regret2(s); break;
+        case 4: repair_multi_drone_greedy(s); break;
         default: repair_greedy_best(s); break;
     }
 }
+
+
+/* ========================= LOCAL SEARCH IMPROVEMENTS ========================= */
+
+/*
+    2-opt local search for truck route.
+    It reverses a truck segment if the full synchronized evaluation improves.
+    This is important because the paper's MSTS strongly improves the truck tour.
+*/
+static int local_search_truck_2opt(Solution *s) {
+    Evaluation best_ev = evaluate_solution(s);
+    if (!best_ev.feasible) return 0;
+
+    int improved = 0;
+
+    for (int i = 1; i < s->truck.length - 3; i++) {
+        for (int j = i + 1; j < s->truck.length - 1; j++) {
+            Solution temp = *s;
+
+            int a = i;
+            int b = j;
+            while (a < b) {
+                int tmp = temp.truck.nodes[a];
+                temp.truck.nodes[a] = temp.truck.nodes[b];
+                temp.truck.nodes[b] = tmp;
+                a++;
+                b--;
+            }
+
+            Evaluation ev = evaluate_solution(&temp);
+            if (ev.feasible && ev.cost + EPS < best_ev.cost) {
+                *s = temp;
+                best_ev = ev;
+                improved = 1;
+                return improved; /* first improvement, cheaper than exhaustive */
+            }
+        }
+    }
+
+    return improved;
+}
+
+/*
+    Move a truck-served customer to a drone trip if it improves makespan.
+    This directly attacks the main weakness: too many far customers remaining on truck.
+*/
+static int local_search_move_truck_to_drone(Solution *s) {
+    Evaluation best_ev = evaluate_solution(s);
+    if (!best_ev.feasible) return 0;
+
+    Solution best_sol = *s;
+    int improved = 0;
+
+    for (int pos = 1; pos < s->truck.length - 1; pos++) {
+        int customer = s->truck.nodes[pos];
+
+        Solution base = *s;
+        remove_truck_position(&base, pos);
+
+        /*
+            Option 1: insert customer into an existing drone trip.
+        */
+        for (int t = 0; t < base.trip_count; t++) {
+            if (base.trips[t].node_count >= MAX_TRIP_NODES) continue;
+
+            for (int ipos = 0; ipos <= base.trips[t].node_count; ipos++) {
+                Solution temp = base;
+                DroneTrip *dt = &temp.trips[t];
+
+                for (int k = dt->node_count; k > ipos; k--) {
+                    dt->nodes[k] = dt->nodes[k - 1];
+                }
+                dt->nodes[ipos] = customer;
+                dt->node_count++;
+
+                if (!basic_drone_trip_feasible(dt)) continue;
+
+                Evaluation ev = evaluate_solution(&temp);
+                if (ev.feasible && ev.cost + EPS < best_ev.cost) {
+                    best_ev = ev;
+                    best_sol = temp;
+                    improved = 1;
+                }
+            }
+        }
+
+        /*
+            Option 2: create a new drone trip for this customer.
+        */
+        if (base.trip_count < MAX_TRIPS) {
+            for (int lp = 0; lp < base.truck.length - 1; lp++) {
+                for (int rp = lp + 1; rp < base.truck.length; rp++) {
+                    DroneTrip dt;
+                    if (!build_single_customer_drone_trip(&base, customer, lp, rp, &dt)) continue;
+
+                    Solution temp = base;
+                    temp.trips[temp.trip_count++] = dt;
+
+                    Evaluation ev = evaluate_solution(&temp);
+                    if (ev.feasible && ev.cost + EPS < best_ev.cost) {
+                        best_ev = ev;
+                        best_sol = temp;
+                        improved = 1;
+                    }
+                }
+            }
+        }
+
+        if (improved) {
+            *s = best_sol;
+            return 1; /* first improving customer move */
+        }
+    }
+
+    return 0;
+}
+
+static int local_search_drone_customer_swap(Solution *s) {
+    Evaluation best_ev = evaluate_solution(s);
+    if (!best_ev.feasible) return 0;
+
+    for (int t1 = 0; t1 < s->trip_count; t1++) {
+        for (int t2 = t1 + 1; t2 < s->trip_count; t2++) {
+            for (int i = 0; i < s->trips[t1].node_count; i++) {
+                for (int j = 0; j < s->trips[t2].node_count; j++) {
+                    Solution temp = *s;
+
+                    int tmp = temp.trips[t1].nodes[i];
+                    temp.trips[t1].nodes[i] = temp.trips[t2].nodes[j];
+                    temp.trips[t2].nodes[j] = tmp;
+
+                    if (!basic_drone_trip_feasible(&temp.trips[t1])) continue;
+                    if (!basic_drone_trip_feasible(&temp.trips[t2])) continue;
+
+                    Evaluation ev = evaluate_solution(&temp);
+                    if (ev.feasible && ev.cost + EPS < best_ev.cost) {
+                        *s = temp;
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int local_search_relocate_launch_retrieve(Solution *s) {
+    Evaluation best_ev = evaluate_solution(s);
+    if (!best_ev.feasible) return 0;
+
+    for (int t = 0; t < s->trip_count; t++) {
+        for (int lp = 0; lp < s->truck.length - 1; lp++) {
+            for (int rp = lp + 1; rp < s->truck.length; rp++) {
+                Solution temp = *s;
+
+                temp.trips[t].launch = temp.truck.nodes[lp];
+                temp.trips[t].retrieve = temp.truck.nodes[rp];
+
+                if (!basic_drone_trip_feasible(&temp.trips[t])) continue;
+
+                Evaluation ev = evaluate_solution(&temp);
+                if (ev.feasible && ev.cost + EPS < best_ev.cost) {
+                    *s = temp;
+                    return 1;
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int local_search_split_drone_trip(Solution *s) {
+    Evaluation best_ev = evaluate_solution(s);
+    if (!best_ev.feasible) return 0;
+
+    if (s->trip_count >= MAX_TRIPS) return 0;
+
+    for (int t = 0; t < s->trip_count; t++) {
+        DroneTrip *dt = &s->trips[t];
+
+        if (dt->node_count < 2) continue;
+
+        for (int split = 1; split < dt->node_count; split++) {
+            Solution temp = *s;
+
+            DroneTrip old_trip = temp.trips[t];
+            DroneTrip new_trip;
+            memset(&new_trip, 0, sizeof(DroneTrip));
+
+            new_trip.launch = old_trip.launch;
+            new_trip.retrieve = old_trip.retrieve;
+
+            temp.trips[t].node_count = split;
+
+            int new_count = 0;
+            for (int i = split; i < old_trip.node_count; i++) {
+                new_trip.nodes[new_count++] = old_trip.nodes[i];
+            }
+            new_trip.node_count = new_count;
+
+            if (!basic_drone_trip_feasible(&temp.trips[t])) continue;
+            if (!basic_drone_trip_feasible(&new_trip)) continue;
+
+            temp.trips[temp.trip_count++] = new_trip;
+
+            Evaluation ev = evaluate_solution(&temp);
+            if (ev.feasible && ev.cost + EPS < best_ev.cost) {
+                *s = temp;
+                return 1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+/*
+    Combined local search. We keep it limited to avoid making every ALNS iteration too slow.
+*/
+static void local_search_improve(Solution *s) {
+    int rounds = 0;
+    int improved = 1;
+
+    while (improved && rounds < 8) {
+        improved = 0;
+
+        if (local_search_truck_2opt(s)) {
+            improved = 1;
+        }
+
+        if (local_search_move_truck_to_drone(s)) {
+            improved = 1;
+        }
+
+        if (local_search_drone_customer_swap(s)) {
+            improved = 1;
+        }
+
+        if (local_search_relocate_launch_retrieve(s)) {
+            improved = 1;
+        }
+
+        if (local_search_split_drone_trip(s)) {
+            improved = 1;
+        }
+
+        rounds++;
+    }
+}
+
 
 /* ========================= ALNS OPERATOR SELECTION ========================= */
 
@@ -1136,8 +1603,10 @@ static Solution alns_optimize(void) {
     Solution best = current;
     Evaluation best_eval = cur_eval;
 
-    double temp = INIT_TEMP;  //initial temperature = 1000.0
+    double temp = (R <= 2) ? INIT_TEMP_LOW_R : INIT_TEMP_HIGH_R;
+    double cooling_rate = (R <= 2) ? COOLING_RATE_LOW_R : COOLING_RATE_HIGH_R;
 
+    int no_improve = 0;
     for (int iter = 1; iter <= MAX_ITER; iter++) { //runs 30,000 times
         reset_removed();
 
@@ -1151,6 +1620,23 @@ static Solution alns_optimize(void) {
 
         destroy_apply(&candidate, d_op); // apply selected destroy and repair operators in order
         repair_apply(&candidate, r_op);
+
+
+        if (R >= 3 && iter % 3000 == 0) {
+            reset_removed();
+            destroy_random_truck_removal(&candidate);
+            destroy_drone_trip_removal(&candidate);
+            destroy_related_removal(&candidate);
+            repair_multi_drone_greedy(&candidate);
+        }
+
+        /*
+            Strong local improvement.
+            We do not run it every iteration because full synchronized evaluation is expensive.
+        */
+        if ((R <= 2 && iter % 200 == 0) || (R >= 3 && iter % 20 == 0)) {
+            local_search_improve(&candidate);
+        }
 
         Evaluation cand_eval = evaluate_solution(&candidate);
 
@@ -1171,16 +1657,92 @@ static Solution alns_optimize(void) {
             cur_eval = cand_eval;
         }
 
+        if (R >= 3 && iter % 5000 == 0) {
+            reset_removed();
+
+            Solution rebuilt = best;
+
+            destroy_all_drone_trips(&rebuilt);
+            destroy_related_removal(&rebuilt);
+            destroy_segment_removal(&rebuilt);
+
+            repair_multi_drone_greedy(&rebuilt);
+            local_search_improve(&rebuilt);
+
+            Evaluation re = evaluate_solution(&rebuilt);
+
+            if (re.feasible && re.cost < cur_eval.cost) {
+                current = rebuilt;
+                cur_eval = re;
+
+                if (re.cost < best_eval.cost) {
+                    best = rebuilt;
+                    best_eval = re;
+                }
+            }
+        }
+
+        if (cand_eval.cost < best_eval.cost - EPS) {
+            reward = REWARD_BEST;
+            best = candidate;
+            best_eval = cand_eval;
+            no_improve = 0;
+        }
+        else {
+            no_improve++;
+        }
+
+
         destroy_score[d_op] += reward; // update the scores of used operators
         repair_score[r_op] += reward;
-
-        temp *= COOLING_RATE; // decrease the temperature by 0.05% every step
+        
+        temp *= cooling_rate;
 
         if (iter % 100 == 0) { // for every 100 iterations adjusts the roulette wheel slices for the next round
             update_operator_weights();
         }
+        if (no_improve > 3000) {
+            current = best;
+            cur_eval = best_eval;
 
-        if (iter % 1000 == 0) { //prints a status report for every 1000 iterations
+            reset_removed();
+
+            Solution perturbed = best;
+
+            destroy_drone_trip_removal(&perturbed);
+            destroy_related_removal(&perturbed);
+            destroy_segment_removal(&perturbed);
+
+            repair_multi_drone_greedy(&perturbed);
+            local_search_improve(&perturbed);
+
+            Evaluation pe = evaluate_solution(&perturbed);
+
+            if (pe.feasible) {
+                current = perturbed;
+                cur_eval = pe;
+
+                if (pe.cost < best_eval.cost - EPS) {
+                    best = perturbed;
+                    best_eval = pe;
+                }
+            }
+
+            if (R <= 2 && CUSTOMER_LIMIT == 100) {
+                temp *= 0.5;   // only for 100-customer, 1/2 drone cases
+                if (temp < 1.0) temp = 30.0;
+            } 
+            else if (R <= 2) {
+                temp *= 0.75;  // less than 100 customers
+                if (temp < 30.0) temp = 30.0;
+            }
+            else {
+                temp = ((R <= 2) ? INIT_TEMP_LOW_R : INIT_TEMP_HIGH_R) * 0.5;
+            }
+            no_improve = 0;
+        }
+
+        if (iter % 30000 == 0) { //prints a status report for every 1000 iterations
             printf("Iter %6d | Best %.4f | Current %.4f | Temp %.4f\n",
                    iter, best_eval.cost, cur_eval.cost, temp);
         }
@@ -1247,29 +1809,72 @@ static void print_solution(Solution *s) {
 
 static void print_help(const char *prog) {
     printf("Usage:\n");
-    printf("  %s instance.txt\n\n", prog);
-    printf("Compile:\n");
-    printf("  gcc mtsp_md_final.c -O2 -Wall -Wextra -lm -o mtsp_md_final\n\n");
-    printf("Input format:\n");
-    printf("  N R Q THETA ALPHA DRONE_WEIGHT TRUCK_SPEED DRONE_SPEED\n");
-    printf("  x0 y0 demand0 serviceTruck0 serviceDrone0\n");
-    printf("  ...\n");
-    printf("  xN yN demandN serviceTruckN serviceDroneN\n");
+    printf("  %s dataset.txt R profile seed customer_limit\n\n", prog);
+
+    printf("Examples:\n");
+    printf("  %s r101.txt 2 M 1 8\n", prog);
+    printf("  %s c102.txt 2 L 1 25\n\n", prog);
+
+    printf("customer_limit should match the paper instance size: 8, 15, 25, 50, or 100.\n\n");
+
+    printf("Profiles:\n");
+    printf("  L: Q=35, THETA=800,  ALPHA=1, DRONE_WEIGHT=5, DRONE_SPEED=2\n");
+    printf("  M: Q=55, THETA=1200, ALPHA=1, DRONE_WEIGHT=5, DRONE_SPEED=2.5\n");
+    printf("  H: Q=80, THETA=1600, ALPHA=1, DRONE_WEIGHT=5, DRONE_SPEED=3\n");
 }
 
 /* ========================= MAIN ========================= */
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
+    if (argc < 4) {
         print_help(argv[0]);
         return 1;
     }
 
-    srand((unsigned int)time(NULL));
+    R = atoi(argv[2]);
+
+    char profile = argv[3][0];
+
+    if (profile == 'L' || profile == 'l') {
+        Q = 35;
+        THETA = 800;
+        DRONE_SPEED = 2;
+    }
+    else if (profile == 'M' || profile == 'm') {
+        Q = 55;
+        THETA = 1200;
+        DRONE_SPEED = 2.5;
+    }
+    else if (profile == 'H' || profile == 'h') {
+        Q = 80;
+        THETA = 1600;
+        DRONE_SPEED = 3;
+    }
+    else {
+        fail_and_exit("Invalid drone profile. Use L, M, or H.");
+    }
+
+    ALPHA = 1;
+    DRONE_WEIGHT = 5;
+    TRUCK_SPEED = 1;
+
+    unsigned int seed = 1;
+    if (argc >= 5) {
+        seed = (unsigned int)atoi(argv[4]);
+    }
+    srand(seed);
+
+    if (argc >= 6) {
+        CUSTOMER_LIMIT = atoi(argv[5]);
+        if (CUSTOMER_LIMIT < 1 || CUSTOMER_LIMIT >= MAX_NODES) {
+            fail_and_exit("Invalid customer_limit. Use a value like 8, 10, 25, 50, or 100.");
+        }
+    }
 
     load_instance(argv[1]);
 
-    printf("Loaded instance with N=%d customers, R=%d drones.\n", N, R);
+    printf("Loaded Solomon instance with N=%d customers, R=%d drones, profile=%c, seed=%u, customer_limit=%d.\n",
+        N, R, profile, seed, CUSTOMER_LIMIT);
     printf("Q=%.3f THETA=%.3f ALPHA=%.3f DRONE_WEIGHT=%.3f TRUCK_SPEED=%.3f DRONE_SPEED=%.3f\n",
            Q, THETA, ALPHA, DRONE_WEIGHT, TRUCK_SPEED, DRONE_SPEED);
 
@@ -1278,4 +1883,5 @@ int main(int argc, char **argv) {
     print_solution(&best);
 
     return 0;
+
 }
